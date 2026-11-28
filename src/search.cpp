@@ -766,6 +766,8 @@ Value Search::Worker::search(
     SearchedList quietsSearched;
 
     // Step 1. Initialize node
+    ss->subtreeExtensions = 0;
+
     ss->inCheck   = pos.checkers();
     priorCapture  = pos.captured_piece();
     Color us      = pos.side_to_move();
@@ -1391,6 +1393,8 @@ moves_loop:  // When in check, search starts here
             Depth d =
               std::max(1, newDepth + std::min(-r / 1024, ss->ply < 2 * rootDepth ? 2 : 0)) + PvNode;
 
+            const u64 reducedNodes0 = nodes;
+
             ss->reduction = newDepth - d;
             value         = -search<NonPV>(pos, ss + 1, -(alpha + 1), -alpha, d, true);
             ss->reduction = 0;
@@ -1407,7 +1411,12 @@ moves_loop:  // When in check, search starts here
                 newDepth += doDeeperSearch - doShallowerSearch;
 
                 if (newDepth > d)
+                {
+                    // Extensions inside the reduced search indicate a forcing line: search it deeper
+                    newDepth += !doDeeperSearch
+                             && u64((ss + 1)->subtreeExtensions) * 100 >= nodes - reducedNodes0;
                     value = -search<NonPV>(pos, ss + 1, -(alpha + 1), -alpha, newDepth, !cutNode);
+                }
 
                 // Post LMR continuation history updates
                 update_continuation_histories(ss, movedPiece, move.to_sq(), 1305);
@@ -1445,6 +1454,8 @@ moves_loop:  // When in check, search starts here
 
             value = -search<PV>(pos, ss + 1, -beta, -alpha, newDepth, false);
         }
+
+        ss->subtreeExtensions += (ss + 1)->subtreeExtensions + std::max(int(extension), 0);
 
         // Step 21. Undo move
         undo_move(pos, move);
@@ -1696,6 +1707,8 @@ Value Search::Worker::qsearch(Position& pos, Stack* ss, Value alpha, Value beta)
     int   moveCount;
 
     // Step 1. Initialize node
+    ss->subtreeExtensions = 0;
+
     if (PvNode)
     {
         (ss + 1)->pv = &pv;
