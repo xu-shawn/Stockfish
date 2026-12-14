@@ -130,6 +130,83 @@ class SqrClippedReLU {
         #error "propagate_pair() requires AVX2 or AVX512"
     #endif
     }
+
+    // Produce squared, positive clipped, and negative clipped activations together,
+    // sharing the input loads and signed 32-to-16-bit saturating narrowing.
+    void propagate_triple(const InputType* input,
+                          OutputType*      squared,
+                          OutputType*      clipPos,
+                          OutputType*      clipNeg) const {
+        static_assert(WeightScaleBitsLocal >= 5 && WeightScaleBitsLocal <= 8,
+                      "SqrClippedReLU only support WeightScaleBitsLocal between 5 and 8");
+        static_assert(InputDimensions % 32 == 0,
+                      "propagate_triple() requires InputDimensions to be a multiple of 32");
+
+        constexpr IndexType NumChunks       = InputDimensions / 32;
+        constexpr int       SimdShiftAmount = WeightScaleBitsLocal * 2 + 7 - 16;
+
+    #if defined(USE_AVX512)
+        const auto in     = reinterpret_cast<const __m512i*>(input);
+        auto       sqrOut = reinterpret_cast<__m256i*>(squared);
+        auto       posOut = reinterpret_cast<__m256i*>(clipPos);
+        auto       negOut = reinterpret_cast<__m256i*>(clipNeg);
+
+        const __m512i zero = _mm512_setzero_si512();
+
+        for (IndexType i = 0; i < NumChunks; ++i)
+        {
+            const __m512i words = _mm512_packs_epi32(_mm512_load_si512(&in[i * 2 + 0]),
+                                                     _mm512_load_si512(&in[i * 2 + 1]));
+            const __m512i sqrWords =
+              _mm512_srli_epi16(_mm512_mulhi_epi16(words, words), SimdShiftAmount);
+            _mm256_store_si256(&sqrOut[i], _mm512_cvtsepi16_epi8(sqrWords));
+
+            const __m512i posWords =
+              _mm512_srli_epi16(_mm512_max_epi16(words, zero), WeightScaleBitsLocal);
+            _mm256_store_si256(&posOut[i], _mm512_cvtsepi16_epi8(posWords));
+
+            const __m512i negWords = _mm512_srli_epi16(
+              _mm512_max_epi16(_mm512_subs_epi16(zero, words), zero), WeightScaleBitsLocal);
+            _mm256_store_si256(&negOut[i], _mm512_cvtsepi16_epi8(negWords));
+        }
+
+    #elif defined(USE_AVX2)
+        const auto in     = reinterpret_cast<const __m256i*>(input);
+        auto       sqrOut = reinterpret_cast<__m256i*>(squared);
+        auto       posOut = reinterpret_cast<__m256i*>(clipPos);
+        auto       negOut = reinterpret_cast<__m256i*>(clipNeg);
+
+        const __m256i zero = _mm256_setzero_si256();
+
+        for (IndexType i = 0; i < NumChunks; ++i)
+        {
+            const __m256i words0 = _mm256_packs_epi32(_mm256_load_si256(&in[i * 4 + 0]),
+                                                      _mm256_load_si256(&in[i * 4 + 1]));
+            const __m256i words1 = _mm256_packs_epi32(_mm256_load_si256(&in[i * 4 + 2]),
+                                                      _mm256_load_si256(&in[i * 4 + 3]));
+
+            const __m256i sqr0 =
+              _mm256_srli_epi16(_mm256_mulhi_epi16(words0, words0), SimdShiftAmount);
+            const __m256i sqr1 =
+              _mm256_srli_epi16(_mm256_mulhi_epi16(words1, words1), SimdShiftAmount);
+            _mm256_store_si256(&sqrOut[i], _mm256_packs_epi16(sqr0, sqr1));
+
+            const __m256i pos0 =
+              _mm256_srli_epi16(_mm256_max_epi16(words0, zero), WeightScaleBitsLocal);
+            const __m256i pos1 =
+              _mm256_srli_epi16(_mm256_max_epi16(words1, zero), WeightScaleBitsLocal);
+            _mm256_store_si256(&posOut[i], _mm256_packs_epi16(pos0, pos1));
+
+            const __m256i neg0 = _mm256_srli_epi16(
+              _mm256_max_epi16(_mm256_subs_epi16(zero, words0), zero), WeightScaleBitsLocal);
+            const __m256i neg1 = _mm256_srli_epi16(
+              _mm256_max_epi16(_mm256_subs_epi16(zero, words1), zero), WeightScaleBitsLocal);
+            _mm256_store_si256(&negOut[i], _mm256_packs_epi16(neg0, neg1));
+        }
+    #else
+        #error "propagate_triple() requires AVX2 or AVX512"
+    #endif
+    }
 #endif
 
 #if !defined(USE_PAIR_ACTIVATIONS)
