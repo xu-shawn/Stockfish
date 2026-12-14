@@ -60,7 +60,7 @@ struct NetworkArchitecture {
     Layers::AffineTransform<FC_0_OUTPUTS * 3, FC_1_OUTPUTS>                        fc_1;
     Layers::SqrClippedReLU<FC_1_OUTPUTS, WeightScaleBits>                          ac_sqr_1;
     Layers::ClippedReLU<FC_1_OUTPUTS, WeightScaleBits>                             ac_1;
-    Layers::AffineTransform<FC_0_OUTPUTS * 3 + FC_1_OUTPUTS * 2, 1>                fc_2;
+    Layers::AffineTransform<FC_0_OUTPUTS * 3 + FC_1_OUTPUTS * 3, 1>                fc_2;
 
     // Hash value embedded in the evaluation file
     static constexpr u32 get_hash_value() {
@@ -91,7 +91,7 @@ struct NetworkArchitecture {
         struct alignas(CacheLineSize) Buffer {
             alignas(CacheLineSize) typename decltype(fc_0)::OutputBuffer fc_0_out;
             alignas(CacheLineSize) typename decltype(ac_sqr_0)::OutputType
-              concat_buffer[ceil_to_multiple<IndexType>(FC_0_OUTPUTS * 3 + FC_1_OUTPUTS * 2, 32)];
+              concat_buffer[ceil_to_multiple<IndexType>(FC_0_OUTPUTS * 3 + FC_1_OUTPUTS * 3, 32)];
             alignas(CacheLineSize) typename decltype(fc_1)::OutputBuffer fc_1_out;
             alignas(CacheLineSize) typename decltype(fc_2)::OutputBuffer fc_2_out;
         };
@@ -111,11 +111,14 @@ struct NetworkArchitecture {
 
         fc_1.propagate(buffer.concat_buffer, buffer.fc_1_out);
 #if defined(USE_PAIR_ACTIVATIONS)
-        ac_sqr_1.propagate_pair(buffer.fc_1_out, buffer.concat_buffer + FC_0_OUTPUTS * 3,
-                                buffer.concat_buffer + FC_0_OUTPUTS * 3 + FC_1_OUTPUTS);
+        ac_sqr_1.propagate_triple(buffer.fc_1_out, buffer.concat_buffer + FC_0_OUTPUTS * 3,
+                                  buffer.concat_buffer + FC_0_OUTPUTS * 3 + FC_1_OUTPUTS,
+                                  buffer.concat_buffer + FC_0_OUTPUTS * 3 + FC_1_OUTPUTS * 2);
 #else
         ac_sqr_1.propagate(buffer.fc_1_out, buffer.concat_buffer + FC_0_OUTPUTS * 3);
         ac_1.propagate(buffer.fc_1_out, buffer.concat_buffer + FC_0_OUTPUTS * 3 + FC_1_OUTPUTS);
+        ac_1.propagate_neg(buffer.fc_1_out,
+                           buffer.concat_buffer + FC_0_OUTPUTS * 3 + FC_1_OUTPUTS * 2);
 #endif
 
         fc_2.propagate(buffer.concat_buffer, buffer.fc_2_out);
