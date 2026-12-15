@@ -21,6 +21,7 @@
 #ifndef NNUE_ARCHITECTURE_H_INCLUDED
 #define NNUE_ARCHITECTURE_H_INCLUDED
 
+#include <algorithm>
 #include <cstdint>
 #include <iosfwd>
 
@@ -60,7 +61,7 @@ struct NetworkArchitecture {
     Layers::AffineTransform<FC_0_OUTPUTS * 3, FC_1_OUTPUTS>                        fc_1;
     Layers::SqrClippedReLU<FC_1_OUTPUTS, WeightScaleBits>                          ac_sqr_1;
     Layers::ClippedReLU<FC_1_OUTPUTS, WeightScaleBits>                             ac_1;
-    Layers::AffineTransform<FC_0_OUTPUTS * 3 + FC_1_OUTPUTS * 3, 1>                fc_2;
+    Layers::AffineTransform<FC_0_OUTPUTS * 3 + FC_1_OUTPUTS * 3, 16>               fc_2;
 
     // Hash value embedded in the evaluation file
     static constexpr u32 get_hash_value() {
@@ -125,6 +126,13 @@ struct NetworkArchitecture {
 
         static_assert(FC_0_OUTPUTS >= 2);
         i32 fwdOut = buffer.fc_2_out[0];
+        i64 gated  = 0;
+        for (int k = 1; k < 8; ++k)
+        {
+            i32 g = std::clamp(buffer.fc_2_out[k + 8] >> (WeightScaleBits + 1), 0, 127);
+            gated += static_cast<i64>(buffer.fc_2_out[k]) * g;
+        }
+        fwdOut += static_cast<i32>(gated >> 7);
         i32 skip_0 = buffer.fc_0_out[FC_0_OUTPUTS - 2] - buffer.fc_0_out[FC_0_OUTPUTS - 1];
         fwdOut += skip_0;
 
