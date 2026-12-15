@@ -207,6 +207,106 @@ class SqrClippedReLU {
         #error "propagate_triple() requires AVX2 or AVX512"
     #endif
     }
+
+    // Produce squared, positive CReLU, negative CReLU, and adjacent-pair signed cross-product
+    // activations together: for each pair (a, b), crossOut[2k] = CReLU(a*b), crossOut[2k+1] = CReLU(-a*b).
+    void propagate_triple_crossmul(const InputType* input,
+                                   OutputType*      squared,
+                                   OutputType*      clipPos,
+                                   OutputType*      clipNeg,
+                                   OutputType*      crossOut) const {
+        static_assert(WeightScaleBitsLocal >= 5 && WeightScaleBitsLocal <= 8,
+                      "SqrClippedReLU only support WeightScaleBitsLocal between 5 and 8");
+        static_assert(InputDimensions % 32 == 0,
+                      "propagate_triple_crossmul() requires InputDimensions to be a multiple of 32");
+
+        constexpr IndexType NumChunks       = InputDimensions / 32;
+        constexpr int       SimdShiftAmount = WeightScaleBitsLocal * 2 + 7 - 16;
+
+    #if defined(USE_AVX512)
+        const auto in     = reinterpret_cast<const __m512i*>(input);
+        auto       sqrOut = reinterpret_cast<__m256i*>(squared);
+        auto       posOut = reinterpret_cast<__m256i*>(clipPos);
+        auto       negOut = reinterpret_cast<__m256i*>(clipNeg);
+        auto       crsOut = reinterpret_cast<__m256i*>(crossOut);
+
+        const __m512i zero = _mm512_setzero_si512();
+
+        for (IndexType i = 0; i < NumChunks; ++i)
+        {
+            const __m512i words = _mm512_packs_epi32(_mm512_load_si512(&in[i * 2 + 0]),
+                                                     _mm512_load_si512(&in[i * 2 + 1]));
+            const __m512i sqrWords =
+              _mm512_srli_epi16(_mm512_mulhi_epi16(words, words), SimdShiftAmount);
+            _mm256_store_si256(&sqrOut[i], _mm512_cvtsepi16_epi8(sqrWords));
+
+            const __m512i posWords =
+              _mm512_srli_epi16(_mm512_max_epi16(words, zero), WeightScaleBitsLocal);
+            _mm256_store_si256(&posOut[i], _mm512_cvtsepi16_epi8(posWords));
+
+            const __m512i negWords = _mm512_srli_epi16(
+              _mm512_max_epi16(_mm512_subs_epi16(zero, words), zero), WeightScaleBitsLocal);
+            _mm256_store_si256(&negOut[i], _mm512_cvtsepi16_epi8(negWords));
+
+            const __m512i swapWords =
+              _mm512_shufflehi_epi16(_mm512_shufflelo_epi16(words, 0xB1), 0xB1);
+            const __m512i sgnSwap =
+              _mm512_mask_subs_epi16(swapWords, 0xAAAAAAAAu, zero, swapWords);
+            const __m512i crsWords = _mm512_srli_epi16(
+              _mm512_max_epi16(_mm512_mulhi_epi16(words, sgnSwap), zero), SimdShiftAmount);
+            _mm256_store_si256(&crsOut[i], _mm512_cvtsepi16_epi8(crsWords));
+        }
+
+    #elif defined(USE_AVX2)
+        const auto in     = reinterpret_cast<const __m256i*>(input);
+        auto       sqrOut = reinterpret_cast<__m256i*>(squared);
+        auto       posOut = reinterpret_cast<__m256i*>(clipPos);
+        auto       negOut = reinterpret_cast<__m256i*>(clipNeg);
+        auto       crsOut = reinterpret_cast<__m256i*>(crossOut);
+
+        const __m256i zero = _mm256_setzero_si256();
+
+        for (IndexType i = 0; i < NumChunks; ++i)
+        {
+            const __m256i words0 = _mm256_packs_epi32(_mm256_load_si256(&in[i * 4 + 0]),
+                                                      _mm256_load_si256(&in[i * 4 + 1]));
+            const __m256i words1 = _mm256_packs_epi32(_mm256_load_si256(&in[i * 4 + 2]),
+                                                      _mm256_load_si256(&in[i * 4 + 3]));
+
+            const __m256i sqr0 =
+              _mm256_srli_epi16(_mm256_mulhi_epi16(words0, words0), SimdShiftAmount);
+            const __m256i sqr1 =
+              _mm256_srli_epi16(_mm256_mulhi_epi16(words1, words1), SimdShiftAmount);
+            _mm256_store_si256(&sqrOut[i], _mm256_packs_epi16(sqr0, sqr1));
+
+            const __m256i pos0 =
+              _mm256_srli_epi16(_mm256_max_epi16(words0, zero), WeightScaleBitsLocal);
+            const __m256i pos1 =
+              _mm256_srli_epi16(_mm256_max_epi16(words1, zero), WeightScaleBitsLocal);
+            _mm256_store_si256(&posOut[i], _mm256_packs_epi16(pos0, pos1));
+
+            const __m256i neg0 = _mm256_srli_epi16(
+              _mm256_max_epi16(_mm256_subs_epi16(zero, words0), zero), WeightScaleBitsLocal);
+            const __m256i neg1 = _mm256_srli_epi16(
+              _mm256_max_epi16(_mm256_subs_epi16(zero, words1), zero), WeightScaleBitsLocal);
+            _mm256_store_si256(&negOut[i], _mm256_packs_epi16(neg0, neg1));
+
+            const __m256i sw0 =
+              _mm256_shufflehi_epi16(_mm256_shufflelo_epi16(words0, 0xB1), 0xB1);
+            const __m256i sw1 =
+              _mm256_shufflehi_epi16(_mm256_shufflelo_epi16(words1, 0xB1), 0xB1);
+            const __m256i sgn0 = _mm256_blend_epi16(sw0, _mm256_subs_epi16(zero, sw0), 0xAA);
+            const __m256i sgn1 = _mm256_blend_epi16(sw1, _mm256_subs_epi16(zero, sw1), 0xAA);
+            const __m256i crs0 = _mm256_srli_epi16(
+              _mm256_max_epi16(_mm256_mulhi_epi16(words0, sgn0), zero), SimdShiftAmount);
+            const __m256i crs1 = _mm256_srli_epi16(
+              _mm256_max_epi16(_mm256_mulhi_epi16(words1, sgn1), zero), SimdShiftAmount);
+            _mm256_store_si256(&crsOut[i], _mm256_packs_epi16(crs0, crs1));
+        }
+    #else
+        #error "propagate_triple_crossmul() requires AVX2 or AVX512"
+    #endif
+    }
 #endif
 
 #if !defined(USE_PAIR_ACTIVATIONS)
@@ -310,6 +410,86 @@ class SqrClippedReLU {
               // Really should be /127 but we need to make it fast so we right-shift
               // by an extra 7 bits instead. Needs to be accounted for in the trainer.
               std::min(127ll, ((long long) input[i] * input[i]) >> (2 * WeightScaleBitsLocal + 7)));
+        }
+    }
+
+    // Signed cross-product of adjacent pairs (a, b): out[2k] = CReLU(a*b), out[2k+1] = CReLU(-a*b),
+    // matching the i16 saturating narrow + mulhi semantics of propagate_triple_crossmul().
+    void propagate_crossmul(const InputType* input, OutputType* output) const {
+        static_assert(WeightScaleBitsLocal >= 5 && WeightScaleBitsLocal <= 8,
+                      "SqrClippedReLU only support WeightScaleBitsLocal between 5 and 8");
+        static_assert(InputDimensions % 2 == 0,
+                      "propagate_crossmul() requires even InputDimensions");
+        constexpr int SimdShiftAmount = WeightScaleBitsLocal * 2 + 7 - 16;
+
+    #if defined(USE_SSE2)
+        constexpr IndexType NumChunks = InputDimensions / 16;
+        const auto          in        = reinterpret_cast<const __m128i*>(input);
+        auto                out       = reinterpret_cast<__m128i*>(output);
+        const __m128i       zero      = _mm_setzero_si128();
+        #if !defined(USE_SSE41)
+        const __m128i oddMask = _mm_set1_epi32(static_cast<int>(0xFFFF0000u));
+        #endif
+        for (IndexType i = 0; i < NumChunks; ++i)
+        {
+            const __m128i words0 =
+              _mm_packs_epi32(_mm_load_si128(&in[i * 4 + 0]), _mm_load_si128(&in[i * 4 + 1]));
+            const __m128i words1 =
+              _mm_packs_epi32(_mm_load_si128(&in[i * 4 + 2]), _mm_load_si128(&in[i * 4 + 3]));
+
+            const __m128i sw0 = _mm_shufflehi_epi16(_mm_shufflelo_epi16(words0, 0xB1), 0xB1);
+            const __m128i sw1 = _mm_shufflehi_epi16(_mm_shufflelo_epi16(words1, 0xB1), 0xB1);
+            const __m128i neg0 = _mm_subs_epi16(zero, sw0);
+            const __m128i neg1 = _mm_subs_epi16(zero, sw1);
+        #if defined(USE_SSE41)
+            const __m128i sgn0 = _mm_blend_epi16(sw0, neg0, 0xAA);
+            const __m128i sgn1 = _mm_blend_epi16(sw1, neg1, 0xAA);
+        #else
+            const __m128i sgn0 =
+              _mm_or_si128(_mm_andnot_si128(oddMask, sw0), _mm_and_si128(oddMask, neg0));
+            const __m128i sgn1 =
+              _mm_or_si128(_mm_andnot_si128(oddMask, sw1), _mm_and_si128(oddMask, neg1));
+        #endif
+            const __m128i crs0 = _mm_srli_epi16(
+              _mm_max_epi16(_mm_mulhi_epi16(words0, sgn0), zero), SimdShiftAmount);
+            const __m128i crs1 = _mm_srli_epi16(
+              _mm_max_epi16(_mm_mulhi_epi16(words1, sgn1), zero), SimdShiftAmount);
+            _mm_store_si128(&out[i], _mm_packs_epi16(crs0, crs1));
+        }
+        constexpr IndexType Start = NumChunks * 16;
+    #elif defined(USE_LASX)
+        OutputType tmp[InputDimensions];
+        for (IndexType i = 0; i < InputDimensions; i += 2)
+        {
+            const i16 a    = static_cast<i16>(std::clamp(input[i], -32768, 32767));
+            const i16 b    = static_cast<i16>(std::clamp(input[i + 1], -32768, 32767));
+            const i16 negA = (a == -32768) ? 32767 : static_cast<i16>(-a);
+            const i32 pPos = (static_cast<i32>(a) * b) >> 16;
+            const i32 pNeg = (static_cast<i32>(b) * negA) >> 16;
+            tmp[i]         = static_cast<OutputType>(std::clamp(pPos >> SimdShiftAmount, 0, 127));
+            tmp[i + 1]     = static_cast<OutputType>(std::clamp(pNeg >> SimdShiftAmount, 0, 127));
+        }
+        for (IndexType i = 0; i < InputDimensions; ++i)
+        {
+            const IndexType block = i / 32;
+            const IndexType chunk = (i % 32) / 4;
+            const IndexType dst   = block * 32 + ((chunk % 2) * 4 + chunk / 2) * 4 + i % 4;
+            output[dst]           = tmp[i];
+        }
+        constexpr IndexType Start = InputDimensions;
+    #else
+        constexpr IndexType Start = 0;
+    #endif
+
+        for (IndexType i = Start; i < InputDimensions; i += 2)
+        {
+            const i16 a    = static_cast<i16>(std::clamp(input[i], -32768, 32767));
+            const i16 b    = static_cast<i16>(std::clamp(input[i + 1], -32768, 32767));
+            const i16 negA = (a == -32768) ? 32767 : static_cast<i16>(-a);
+            const i32 pPos = (static_cast<i32>(a) * b) >> 16;
+            const i32 pNeg = (static_cast<i32>(b) * negA) >> 16;
+            output[i]      = static_cast<OutputType>(std::clamp(pPos >> SimdShiftAmount, 0, 127));
+            output[i + 1]  = static_cast<OutputType>(std::clamp(pNeg >> SimdShiftAmount, 0, 127));
         }
     }
 #endif
