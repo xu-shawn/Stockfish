@@ -84,12 +84,12 @@ class FeatureTransformer {
     static constexpr IndexType ThreatAndPpDimensions = ThreatInputDimensions + PairInputDimensions;
     static constexpr IndexType InputDimensions       = PsqDimensions + ThreatAndPpDimensions;
     static constexpr IndexType OutputDimensions      = HalfDimensions;
-    static constexpr IndexType ThreatWeightSize      = ThreatInputDimensions * HalfDimensions;
-    static constexpr IndexType PairWeightSize        = PairInputDimensions * HalfDimensions;
-    static constexpr IndexType ThreatAndPpWeightSize = ThreatAndPpDimensions * HalfDimensions;
+    static constexpr usize ThreatWeightSize      = usize(ThreatInputDimensions) * HalfDimensions;
+    static constexpr usize PairWeightSize        = usize(PairInputDimensions) * HalfDimensions;
+    static constexpr usize ThreatAndPpWeightSize = usize(ThreatAndPpDimensions) * HalfDimensions;
 
     using BiasesArray            = std::array<BiasType, HalfDimensions>;
-    using WeightArray            = std::array<WeightType, HalfDimensions * PsqDimensions>;
+    using WeightArray            = std::array<WeightType, usize(HalfDimensions) * PsqDimensions>;
     using ThreatAndPpWeightArray = std::array<ThreatWeightType, ThreatAndPpWeightSize>;
 
     // Size of forward propagation buffer
