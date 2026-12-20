@@ -151,9 +151,10 @@ int Network::layer_stack(const Position& pos) const {
     const auto officers = [&](Color c) {
         return popcount(pos.pieces(c) & ~pos.pieces(PAWN, KING));
     };
-    const bool many = std::max(officers(WHITE), officers(BLACK)) >= 2;
+    const bool many  = std::max(officers(WHITE), officers(BLACK)) >= 2;
+    const bool rooks = bool(pos.pieces(ROOK));
 
-    return layerStackIndex[((band * 4 + queens) * 3 + layout) * 2 + many];
+    return layerStackIndex[(((band * 4 + queens) * 3 + layout) * 2 + many) * 2 + rooks];
 }
 
 Value Network::evaluate(const Position&    pos,
