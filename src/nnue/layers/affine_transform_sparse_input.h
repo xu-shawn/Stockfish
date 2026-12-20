@@ -26,6 +26,7 @@
 #include <cstdint>
 #include <cstring>
 #include <iostream>
+#include <vector>
 
 #include "../../bitboard.h"
 #include "../../memory.h"
@@ -97,10 +98,10 @@ class AffineTransformSparseInput {
         read_little_endian<BiasType>(stream, biases, OutputDimensions);
 
         // Read in bulk, as reading one weight at a time is slow
-        WeightType buffer[OutputDimensions * PaddedInputDimensions];
-        read_little_endian<WeightType>(stream, buffer, OutputDimensions * PaddedInputDimensions);
-        for (IndexType i = 0; i < OutputDimensions * PaddedInputDimensions; ++i)
-            weights[get_weight_index(i)] = buffer[i];
+        std::vector<WeightType> buffer(usize(OutputDimensions) * PaddedInputDimensions);
+        read_little_endian<WeightType>(stream, buffer.data(), buffer.size());
+        for (usize i = 0; i < buffer.size(); ++i)
+            weights[get_weight_index(IndexType(i))] = buffer[i];
 
         return !stream.fail();
     }
