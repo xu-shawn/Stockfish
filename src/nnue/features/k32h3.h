@@ -64,13 +64,14 @@ class K32H3 {
 
    public:
     // Hash value embedded in the evaluation file
-    static constexpr u32 HashValue = 0xab005cefu;
+    static constexpr u32 HashValue = 0xab005cf0u;
 
     // Piece-square block of a perspective, in order of increasing heavy material:
     //   0: no rook or queen on the board,
     //   1: some rook or queen on the board, but the opponent has no queen,
-    //   2: the opponent has a queen.
-    static constexpr int NumBlocks = 3;
+    //   2: the opponent has a queen and fewer than 2 non-queen officers (N/B/R),
+    //   3: the opponent has a queen and at least 2 non-queen officers (N/B/R).
+    static constexpr int NumBlocks = 4;
 
     // Block of each perspective
     using BlockState = std::array<u8, COLOR_NB>;

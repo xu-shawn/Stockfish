@@ -22,9 +22,7 @@
 
 #include <array>
 
-#if defined(USE_AVX512ICL)
-    #include "../../bitboard.h"
-#endif
+#include "../../bitboard.h"
 #include "../../misc.h"
 #include "../../position.h"
 #include "../../types.h"
@@ -118,7 +116,10 @@ void K32H3::append_changed_indices(
 }
 
 int K32H3::block(const Position& pos, Color perspective) {
-    return pos.count<QUEEN>(~perspective) ? 2 : bool(pos.pieces(ROOK, QUEEN));
+    const Color opp = ~perspective;
+    if (pos.count<QUEEN>(opp))
+        return popcount(pos.pieces(opp, KNIGHT, BISHOP, ROOK)) >= 2 ? 3 : 2;
+    return bool(pos.pieces(ROOK, QUEEN));
 }
 
 K32H3::BlockState K32H3::block_state(const Position& pos) {
