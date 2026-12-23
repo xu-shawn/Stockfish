@@ -134,9 +134,10 @@ int Network::layer_stack(const Position& pos) const {
         const Bitboard officers = pos.pieces(c) & ~pos.pieces(PAWN, KING);
         return officers & (officers - 1);
     };
-    const bool many = extraOfficers(WHITE) | extraOfficers(BLACK);
+    const bool many  = extraOfficers(WHITE) | extraOfficers(BLACK);
+    const bool rooks = bool(pos.pieces(ROOK));
 
-    return layerStackIndex[((band * 4 + queens) * 3 + layout) * 2 + many];
+    return layerStackIndex[(((band * 4 + queens) * 3 + layout) * 2 + many) * 2 + rooks];
 }
 
 Value Network::evaluate(const Position&    pos,
