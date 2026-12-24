@@ -61,6 +61,9 @@ struct NetworkArchitecture {
     Layers::SqrClippedReLU<FC_1_OUTPUTS, WeightScaleBits>                          ac_sqr_1;
     Layers::ClippedReLU<FC_1_OUTPUTS, WeightScaleBits>                             ac_1;
     Layers::AffineTransform<FC_0_OUTPUTS * 2 + FC_1_OUTPUTS * 2, 1>                fc_2;
+    // Second head on the shared fc_0, used for positions reached by a late move
+    Layers::AffineTransform<FC_0_OUTPUTS * 2, FC_1_OUTPUTS>         fc_1_late;
+    Layers::AffineTransform<FC_0_OUTPUTS * 2 + FC_1_OUTPUTS * 2, 1> fc_2_late;
 
     // Hash value embedded in the evaluation file
     static constexpr u32 get_hash_value() {
@@ -86,8 +89,18 @@ struct NetworkArchitecture {
             && fc_2.read_parameters(stream);
     }
 
+    bool read_late_parameters(std::istream& stream) {
+        return fc_1_late.read_parameters(stream) && fc_2_late.read_parameters(stream);
+    }
+
+    void copy_late_parameters() {
+        fc_1_late = fc_1;
+        fc_2_late = fc_2;
+    }
+
     i32 propagate(const TransformedFeatureType* transformedFeatures,
-                  const NNZInfo<L1>&            nnzInfo) const {
+                  const NNZInfo<L1>&            nnzInfo,
+                  bool                          late = false) const {
         alignas(CacheLineSize) typename decltype(fc_0)::OutputBuffer fc_0_out;
         alignas(CacheLineSize) typename decltype(fc_1)::OutputBuffer fc_1_out;
         alignas(CacheLineSize) typename decltype(fc_2)::OutputBuffer fc_2_out;
@@ -102,7 +115,7 @@ struct NetworkArchitecture {
         ac_0.propagate(fc_0_out, concat_buffer + FC_0_OUTPUTS);
 #endif
 
-        fc_1.propagate(concat_buffer, fc_1_out);
+        (late ? fc_1_late : fc_1).propagate(concat_buffer, fc_1_out);
 #if defined(USE_PAIR_ACTIVATIONS)
         ac_sqr_1.propagate_pair(fc_1_out, concat_buffer + FC_0_OUTPUTS * 2,
                                 concat_buffer + FC_0_OUTPUTS * 2 + FC_1_OUTPUTS);
@@ -111,7 +124,7 @@ struct NetworkArchitecture {
         ac_1.propagate(fc_1_out, concat_buffer + FC_0_OUTPUTS * 2 + FC_1_OUTPUTS);
 #endif
 
-        fc_2.propagate(concat_buffer, fc_2_out);
+        (late ? fc_2_late : fc_2).propagate(concat_buffer, fc_2_out);
 
         static_assert(FC_0_OUTPUTS >= 2);
         i32 fwdOut = fc_2_out[0];
@@ -138,6 +151,8 @@ struct NetworkArchitecture {
         // hash_combine(h, ac_sqr_1.get_content_hash()); TODO
         hash_combine(h, ac_1.get_content_hash());
         hash_combine(h, fc_2.get_content_hash());
+        hash_combine(h, fc_1_late.get_content_hash());
+        hash_combine(h, fc_2_late.get_content_hash());
         hash_combine(h, get_hash_value());
         return h;
     }

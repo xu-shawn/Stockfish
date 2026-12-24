@@ -124,6 +124,7 @@ struct Stack {
     Value                     staticEval;
     int                       statScore;
     int                       moveCount;
+    bool                      lateMove;
     bool                      inCheck;
     bool                      ttPv;
     bool                      ttHit;
@@ -378,7 +379,7 @@ class Worker {
 
     TimePoint elapsed() const;
 
-    Value evaluate(const Position&);
+    Value evaluate(const Position&, bool late);
 
     LimitsType limits;
 
