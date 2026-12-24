@@ -139,7 +139,8 @@ int Network::layer_stack(const Position& pos) const {
 
 Value Network::evaluate(const Position&    pos,
                         AccumulatorStack&  accumulatorStack,
-                        AccumulatorCaches& cache) const {
+                        AccumulatorCaches& cache,
+                        bool               late) const {
 
     constexpr u64 alignment = CacheLineSize;
 
@@ -152,7 +153,7 @@ Value Network::evaluate(const Position&    pos,
     const int bucket = layer_stack(pos);
 
     featureTransformer.transform(pos, accumulatorStack, cache, transformedFeatures, nnzInfo);
-    const auto positional = network[bucket].propagate(transformedFeatures, nnzInfo);
+    const auto positional = network[bucket].propagate(transformedFeatures, nnzInfo, late);
     return static_cast<Value>(positional);
 }
 
@@ -334,6 +335,13 @@ bool Network::read_parameters(std::istream& stream) {
         return false;
     for (usize i = 0; i < storedLayerStacks; ++i)
         if (!Detail::read_parameters(stream, network[i]))
+            return false;
+    // The late-move heads follow the layer stacks; a net without them uses the first heads
+    const bool lateHeads = stream && stream.peek() != std::ios::traits_type::eof();
+    for (usize i = 0; i < storedLayerStacks; ++i)
+        if (!lateHeads)
+            network[i].copy_late_parameters();
+        else if (!network[i].read_late_parameters(stream))
             return false;
     return stream && stream.peek() == std::ios::traits_type::eof();
 }
