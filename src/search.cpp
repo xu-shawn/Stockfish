@@ -1433,7 +1433,7 @@ moves_loop:  // When in check, search starts here
         u64 nodeCount = rootNode ? u64(nodes) : 0;
 
         // Step 17. Make the move
-        ss->lateMove = moveCount > 1;
+        ss->lateMove = moveCount > 3;
         do_move(pos, move, givesCheck, capture, *ss);
 
         // Add extension to new depth
@@ -1889,7 +1889,7 @@ Value Search::Worker::qsearch(Position& pos, Stack* ss, Value alpha, Value beta)
         }
 
         // Step 7. Make and search the move
-        ss->lateMove = moveCount > 1;
+        ss->lateMove = moveCount > 3;
         do_move(pos, move, givesCheck, capture, *ss);
 
         value = -qsearch<nodeType>(pos, ss + 1, -beta, -alpha);
@@ -1967,7 +1967,7 @@ TimePoint Search::Worker::elapsed() const {
 
 // Evaluate the current position of the game tree, from the point of view of
 // the side to move.
-// The late-move head of the network evaluates positions reached by the second
+// The late-move head of the network evaluates positions reached by the fourth
 // or a later move of the parent node.
 Value Search::Worker::evaluate(const Position& pos, bool late) {
     return Eval::evaluate(network[numaAccessToken], pos, accumulatorStack, refreshTable, late);
