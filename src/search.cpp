@@ -1775,8 +1775,7 @@ Value Search::Worker::qsearch(Position& pos, Stack* ss, Value alpha, Value beta)
 
     // Step 2. Check for an immediate draw or maximum ply reached
     if (pos.is_draw(ss->ply) || ss->ply >= MAX_PLY)
-        return (ss->ply >= MAX_PLY && !ss->inCheck) ? evaluate(pos, (ss - 1)->lateMove)
-                                                    : VALUE_DRAW;
+        return (ss->ply >= MAX_PLY && !ss->inCheck) ? evaluate(pos, false) : VALUE_DRAW;
 
     assert(0 <= ss->ply && ss->ply < MAX_PLY);
 
@@ -1803,9 +1802,8 @@ Value Search::Worker::qsearch(Position& pos, Stack* ss, Value alpha, Value beta)
         const auto correctionValue = correction_value(*this, pos, ss);
 
         // Never assume anything about values stored in TT
-        unadjustedStaticEval =
-          is_valid(ttData.eval) ? ttData.eval : evaluate(pos, (ss - 1)->lateMove);
-        ss->staticEval = to_corrected_static_eval(unadjustedStaticEval, correctionValue);
+        unadjustedStaticEval = is_valid(ttData.eval) ? ttData.eval : evaluate(pos, false);
+        ss->staticEval       = to_corrected_static_eval(unadjustedStaticEval, correctionValue);
 
         // ttValue can be used as a better position evaluation
         bestValue = supports_eval_adjustment(ttData, ss->staticEval) && !is_decisive(ttData.value)
@@ -1889,7 +1887,6 @@ Value Search::Worker::qsearch(Position& pos, Stack* ss, Value alpha, Value beta)
         }
 
         // Step 7. Make and search the move
-        ss->lateMove = moveCount > 1;
         do_move(pos, move, givesCheck, capture, *ss);
 
         value = -qsearch<nodeType>(pos, ss + 1, -beta, -alpha);
@@ -1967,8 +1964,8 @@ TimePoint Search::Worker::elapsed() const {
 
 // Evaluate the current position of the game tree, from the point of view of
 // the side to move.
-// The late-move head of the network evaluates positions reached by the second
-// or a later move of the parent node.
+// The late-move head of the network evaluates main search positions reached by
+// the second or a later move of the parent node.
 Value Search::Worker::evaluate(const Position& pos, bool late) {
     return Eval::evaluate(network[numaAccessToken], pos, accumulatorStack, refreshTable, late);
 }
