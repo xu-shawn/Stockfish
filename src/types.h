@@ -351,10 +351,18 @@ struct DirtyPawnPairs {
     Bitboard after[COLOR_NB];
 };
 
+// Pieces before the move, for the trio features. The rooks aren't used, with them the four
+// bitboards are copied as one vector.
+struct DirtyTrio {
+    Bitboard types[4];  // pawns, knights, bishops, rooks
+    Bitboard white;
+};
+
 struct Dirties {
     DirtyPiece     dirtyPiece;
     DirtyThreats   dirtyThreats;
     DirtyPawnPairs dirtyPawnPairs;
+    DirtyTrio      dirtyTrio;
 };
 
     #define ENABLE_INCR_OPERATORS_ON(T) \

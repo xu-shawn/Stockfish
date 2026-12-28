@@ -39,8 +39,11 @@ class PP_3Wide {
     // Pawn pair feature indices are concatenated to threats, so this must equal ThreatFeatureSet::Dimensions;
     // see nnue_feature_transformer.h
     static constexpr IndexType IndexBase = 59808;
-    using IndexList                      = ValueList<u16, 256>;
+    using IndexList                      = ValueList<u16, 320>;
     using DiffType                       = DirtyPawnPairs;
+
+    // Index of a pair of pawns seen by White without mirroring
+    static IndexType pair_index(Color ca, Square a, Color cb, Square b);
 
     static void append_active_indices(Color perspective, const Position& pos, IndexList& active);
 

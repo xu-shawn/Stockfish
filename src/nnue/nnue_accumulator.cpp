@@ -80,6 +80,8 @@ Dirties& AccumulatorStack::push(const Position& pos) noexcept {
     auto& st = accumulators[size];
     st.computed.fill(false);
     st.blockBefore = PSQFeatureSet::block_state(pos);
+    st.dirtyTrio   = {{pos.pieces(PAWN), pos.pieces(KNIGHT), pos.pieces(BISHOP), pos.pieces(ROOK)},
+                      pos.pieces(WHITE)};
     new (&st.dirtyThreats) DirtyThreats;
     new (&st.dirtyPawnPairs) DirtyPawnPairs;
     size++;
@@ -95,6 +97,12 @@ void AccumulatorStack::evaluate(const Position&           pos,
                                 const FeatureTransformer& featureTransformer,
                                 // Silence spurious warning on GCC 10
                                 [[maybe_unused]] AccumulatorCaches& cache) noexcept {
+#ifdef TRIO_FORCE_REFRESH
+    for (Color c : {WHITE, BLACK})
+        if (!mut_latest().computed[c])
+            update_accumulator_refresh_cache(c, featureTransformer, pos, mut_latest(), cache);
+    return;
+#endif
     const usize last_white = find_last_usable_accumulator(WHITE, pos);
     const usize last_black = find_last_usable_accumulator(BLACK, pos);
 
@@ -724,6 +732,8 @@ void update_accumulator_incremental(Color                     perspective,
                                                  thrAdded, threatPpBase, pfStride);
         PairFeatureSet::append_changed_indices(perspective, ksq, dirtyPawnPairs, thrRemoved,
                                                thrAdded, threatPpBase, pfStride);
+        TrioFeatureSet::append_changed_indices(perspective, ksq, target_state, thrRemoved, thrAdded,
+                                               threatPpBase, pfStride);
     }
     else
     {
@@ -733,6 +743,8 @@ void update_accumulator_incremental(Color                     perspective,
                                                  thrRemoved, threatPpBase, pfStride);
         PairFeatureSet::append_changed_indices(perspective, ksq, dirtyPawnPairs, thrAdded,
                                                thrRemoved, threatPpBase, pfStride);
+        TrioFeatureSet::append_changed_indices(perspective, ksq, computed, thrAdded, thrRemoved,
+                                               threatPpBase, pfStride);
     }
 
     apply_combined(perspective, featureTransformer, computed, target_state, psqAdded, psqRemoved,
@@ -775,6 +787,9 @@ void update_accumulator_incremental_both(const FeatureTransformer& featureTransf
     PairFeatureSet::append_changed_indices_both(
       white_ksq, black_ksq, target_state.dirtyPawnPairs, thr_removed[WHITE], thr_added[WHITE],
       thr_removed[BLACK], thr_added[BLACK], threat_pp_base, pf_stride);
+    TrioFeatureSet::append_changed_indices_both(
+      white_ksq, black_ksq, target_state, thr_removed[WHITE], thr_added[WHITE], thr_removed[BLACK],
+      thr_added[BLACK], threat_pp_base, pf_stride);
 
     apply_combined(WHITE, featureTransformer, computed, target_state, psq_added[WHITE],
                    psq_removed[WHITE], thr_added[WHITE], thr_removed[WHITE], white_psq_weights);
@@ -971,6 +986,7 @@ void update_accumulator_refresh_cache(Color                     perspective,
     ThreatFeatureSet::IndexList active;
     ThreatFeatureSet::append_active_indices(perspective, pos, active);
     PairFeatureSet::append_active_indices(perspective, pos, active);
+    TrioFeatureSet::append_active_indices(perspective, pos, active);
 
     accumulator.computed[perspective] = true;
 
@@ -1075,6 +1091,8 @@ bool AccumulatorStack::try_hybrid_update(Color                     perspective,
                                              thrAdded, threatPpBase, pfStride);
     PairFeatureSet::append_changed_indices(perspective, ksq, target.dirtyPawnPairs, thrRemoved,
                                            thrAdded, threatPpBase, pfStride);
+    TrioFeatureSet::append_changed_indices(perspective, ksq, target, thrRemoved, thrAdded,
+                                           threatPpBase, pfStride);
 
     const auto& fromAcc = accumulators[idx - 1].accumulation[perspective];
     auto&       toAcc   = target.accumulation[perspective];

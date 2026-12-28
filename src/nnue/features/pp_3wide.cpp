@@ -101,8 +101,8 @@ static void append_indices_impl(Color perspective,
             const __m256i feats = pp_idx_epi16(_mm256_set1_epi16(aId), pids);
             // Position::set material limits bound refresh lists to 232 entries:
             // 80 + 8 * (16 - P) + 2 * P + P * (P - 1) / 2, for P <= 16 pawns.
-            // Updates have at most 96 threats + 120 pairs. Both fit in 256 entries
-            // including the 15 extra lanes written by an unmasked store.
+            // Updates have at most 96 threats + 120 pairs. Both fit in 320 entries
+            // including the 15 extra lanes written by an unmasked store and the trio rows.
             _mm256_storeu_epi16(out[i]->make_space(n), feats);
         }
 #else
@@ -153,6 +153,10 @@ static void append_changed_indices_impl(Color perspective,
     append_indices_impl<N>(perspective, ksq,
                            (whiteBefore & ~whiteAfter) | (blackBefore & ~blackAfter), whiteBefore,
                            blackBefore, removed, prefetchBase, prefetchStride);
+}
+
+IndexType PP_3Wide::pair_index(Color ca, Square a, Color cb, Square b) {
+    return pp_idx(make_pawn_id(ca, a), make_pawn_id(cb, b));
 }
 
 void PP_3Wide::append_active_indices(Color perspective, const Position& pos, IndexList& active) {

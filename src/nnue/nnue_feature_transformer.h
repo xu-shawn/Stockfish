@@ -80,9 +80,13 @@ class FeatureTransformer {
     // Number of input/output dimensions
     static constexpr IndexType ThreatInputDimensions = ThreatFeatureSet::Dimensions;
     static constexpr IndexType PairInputDimensions   = PairFeatureSet::Dimensions;
+    static constexpr IndexType TrioInputDimensions   = TrioFeatureSet::Dimensions;
     static constexpr IndexType PsqDimensions         = PSQFeatureSet::Dimensions;
-    static constexpr IndexType ThreatAndPpDimensions = ThreatInputDimensions + PairInputDimensions;
-    static constexpr IndexType InputDimensions       = PsqDimensions + ThreatAndPpDimensions;
+    // Rows of the threat / pawn-pair array, including the trio rows placed after the pawn pairs
+    static constexpr IndexType ThreatAndPpDimensions =
+      ThreatInputDimensions + PairInputDimensions + TrioFeatureSet::ExtraRows;
+    static constexpr IndexType InputDimensions =
+      PsqDimensions + ThreatInputDimensions + PairInputDimensions + TrioInputDimensions;
     static constexpr IndexType OutputDimensions      = HalfDimensions;
     static constexpr IndexType ThreatWeightSize      = ThreatInputDimensions * HalfDimensions;
     static constexpr IndexType PairWeightSize        = PairInputDimensions * HalfDimensions;
@@ -128,9 +132,17 @@ class FeatureTransformer {
 
     // Hash value embedded in the evaluation file
     static constexpr u32 get_hash_value() {
+#ifdef TRIO_PROTO
+        // Timing prototype: master's net is read, the trio rows are filled in
         return combine_hash(
                  {ThreatFeatureSet::HashValue, PairFeatureSet::HashValue, PSQFeatureSet::HashValue})
              ^ (OutputDimensions * 2);
+#else
+        return combine_hash({ThreatFeatureSet::HashValue, PairFeatureSet::HashValue,
+                             TrioFeatureSet::MobCoverHashValue, TrioFeatureSet::BlockadeHashValue,
+                             TrioFeatureSet::TriangleHashValue, PSQFeatureSet::HashValue})
+             ^ (OutputDimensions * 2);
+#endif
     }
 
     void permute_weights() {
@@ -147,12 +159,35 @@ class FeatureTransformer {
     ThreatWeightType* threatWeightData() { return threatAndPpWeights.data(); }
     ThreatWeightType* pawnPairWeightData() { return threatWeightData() + ThreatWeightSize; }
 
+    // The trio rows are read into the unused rows of the threat / pawn-pair array
+    void read_trio_rows(std::istream& stream) {
+        for (IndexType row = 0; row < TrioInputDimensions; ++row)
+        {
+            std::array<ThreatWeightType, HalfDimensions> weightRow;
+#ifdef TRIO_PROTO
+            (void) stream;
+            for (IndexType i = 0; i < HalfDimensions; ++i)
+                weightRow[i] = ThreatWeightType(
+                  TRIO_PROTO == 0
+                    ? 0
+                    : int((((row * HalfDimensions + i) * 2654435761u) >> 13) % 7) - 3);
+#else
+            read_little_endian(stream, weightRow.data(), HalfDimensions);
+#endif
+            const IndexType target = TrioFeatureSet::memory_row(row);
+            if (target != TrioFeatureSet::NoRow)
+                std::copy(weightRow.begin(), weightRow.end(),
+                          threatWeightData() + usize(target) * HalfDimensions);
+        }
+    }
+
     // Read network parameters
     bool read_parameters(std::istream& stream) {
         read_little_endian(stream, biases.data(), HalfDimensions);
 
         read_little_endian(stream, threatWeightData(), ThreatWeightSize);
         read_little_endian(stream, pawnPairWeightData(), PairWeightSize);
+        read_trio_rows(stream);
 
         read_little_endian(stream, weights.data(), weights.size());
 
