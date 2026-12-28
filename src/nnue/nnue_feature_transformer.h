@@ -80,9 +80,11 @@ class FeatureTransformer {
     // Number of input/output dimensions
     static constexpr IndexType ThreatInputDimensions = ThreatFeatureSet::Dimensions;
     static constexpr IndexType PairInputDimensions   = PairFeatureSet::Dimensions;
+    static constexpr IndexType TrioInputDimensions   = TrioFeatureSet::Dimensions;
     static constexpr IndexType PsqDimensions         = PSQFeatureSet::Dimensions;
     static constexpr IndexType ThreatAndPpDimensions = ThreatInputDimensions + PairInputDimensions;
-    static constexpr IndexType InputDimensions       = PsqDimensions + ThreatAndPpDimensions;
+    static constexpr IndexType InputDimensions =
+      PsqDimensions + ThreatAndPpDimensions + TrioInputDimensions;
     static constexpr IndexType OutputDimensions      = HalfDimensions;
     static constexpr IndexType ThreatWeightSize      = ThreatInputDimensions * HalfDimensions;
     static constexpr IndexType PairWeightSize        = PairInputDimensions * HalfDimensions;
@@ -91,6 +93,7 @@ class FeatureTransformer {
     using BiasesArray            = std::array<BiasType, HalfDimensions>;
     using WeightArray            = std::array<WeightType, HalfDimensions * PsqDimensions>;
     using ThreatAndPpWeightArray = std::array<ThreatWeightType, ThreatAndPpWeightSize>;
+    using TrioWeightArray = std::array<ThreatWeightType, TrioInputDimensions * HalfDimensions>;
 
     // Size of forward propagation buffer
     static constexpr usize BufferSize = OutputDimensions * sizeof(OutputType);
@@ -128,8 +131,9 @@ class FeatureTransformer {
 
     // Hash value embedded in the evaluation file
     static constexpr u32 get_hash_value() {
-        return combine_hash(
-                 {ThreatFeatureSet::HashValue, PairFeatureSet::HashValue, PSQFeatureSet::HashValue})
+        return combine_hash({ThreatFeatureSet::HashValue, PairFeatureSet::HashValue,
+                             TrioFeatureSet::MobCoverHashValue, TrioFeatureSet::BlockadeHashValue,
+                             TrioFeatureSet::TriangleHashValue, PSQFeatureSet::HashValue})
              ^ (OutputDimensions * 2);
     }
 
@@ -141,6 +145,7 @@ class FeatureTransformer {
 #if !defined(USE_PAIRED_WIDENING_ADD)
         permute<8, PackusEpi16Order>(weights);
         permute<8, PackusEpi16Order>(threatAndPpWeights);
+        permute<8, PackusEpi16Order>(trioWeights);
 #endif
     }
 
@@ -153,6 +158,7 @@ class FeatureTransformer {
 
         read_little_endian(stream, threatWeightData(), ThreatWeightSize);
         read_little_endian(stream, pawnPairWeightData(), PairWeightSize);
+        read_little_endian(stream, trioWeights.data(), trioWeights.size());
 
         read_little_endian(stream, weights.data(), weights.size());
 
@@ -168,6 +174,7 @@ class FeatureTransformer {
         hash_combine(h, get_raw_data_hash(weights));
 
         hash_combine(h, get_raw_data_hash(threatAndPpWeights));
+        hash_combine(h, get_raw_data_hash(trioWeights));
 
         hash_combine(h, get_hash_value());
 
@@ -374,6 +381,7 @@ class FeatureTransformer {
     static_assert(PairFeatureSet::IndexBase == ThreatFeatureSet::Dimensions);
 
     alignas(CacheLineSize) ThreatAndPpWeightArray threatAndPpWeights;
+    alignas(CacheLineSize) TrioWeightArray trioWeights;
 };
 
 }  // namespace Stockfish::Eval::NNUE

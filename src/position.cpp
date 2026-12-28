@@ -915,6 +915,9 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
     dpps.before[WHITE] = pieces(WHITE, PAWN);
     dpps.before[BLACK] = pieces(BLACK, PAWN);
 
+    trioRows                = &dirties.dirtyTrio;
+    dirties.dirtyTrio.count = 0;
+
     Color  us       = sideToMove;
     Color  them     = ~us;
     Square from     = m.from_sq();
@@ -1138,6 +1141,9 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
 
     dpps.after[WHITE] = pieces(WHITE, PAWN);
     dpps.after[BLACK] = pieces(BLACK, PAWN);
+
+    if (dirties.dirtyTrio.count > 1)
+        Eval::NNUE::Features::Trio::cancel_events(dirties.dirtyTrio);
 
     assert(dp.pc != NO_PIECE);
     assert(!(bool(captured) || m.type_of() == CASTLING) ^ (dp.remove_sq != SQ_NONE));

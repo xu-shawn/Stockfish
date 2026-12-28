@@ -688,6 +688,57 @@ sf_always_inline void prefetch_psq_rows(const WeightType*               psqWeigh
         prefetch_row(psqWeights, index, Dimensions);
 }
 
+// Trio rows change on about one move in five. They are applied in a pass of their own over the
+// stored accumulator, so the main update loop stays as it is for the other moves.
+[[gnu::noinline]] void apply_trio_changes(Color                     perspective,
+                                          const FeatureTransformer& featureTransformer,
+                                          Square                    ksq,
+                                          const DirtyTrio&          diff,
+                                          bool                      forward,
+                                          AccumulatorState&         target) {
+    TrioFeatureSet::IndexList removed, added;
+    const auto*               base = &featureTransformer.trioWeights[0];
+    TrioFeatureSet::append_changed_indices(perspective, ksq, diff, forward ? removed : added,
+                                           forward ? added : removed, base,
+                                           FeatureTransformer::OutputDimensions);
+    if (!(removed.size() | added.size()))
+        return;
+
+    auto& accumulation = target.accumulation[perspective];
+    for (IndexType j = 0; j < Dimensions; increment_index(j))
+    {
+        Tile acc = load_tile(j, accumulation.data());
+        acc = apply_features<-1>(j, acc, removed.begin(), removed.ssize(),
+                                 &featureTransformer.trioWeights[j]);
+        acc = apply_features<+1>(j, acc, added.begin(), added.ssize(),
+                                 &featureTransformer.trioWeights[j]);
+        store_tile(j, accumulation.data(), acc);
+    }
+}
+
+[[gnu::noinline]] void apply_trio_active(Color                     perspective,
+                                         const FeatureTransformer& featureTransformer,
+                                         const Position&           pos,
+                                         AccumulatorState&         target) {
+    TrioFeatureSet::IndexList active;
+    TrioFeatureSet::append_active_indices(perspective, pos, active);
+    if (!active.size())
+        return;
+
+    const auto* base = &featureTransformer.trioWeights[0];
+    for (auto index : active)
+        prefetch_row(base, index, FeatureTransformer::OutputDimensions);
+
+    auto& accumulation = target.accumulation[perspective];
+    for (IndexType j = 0; j < Dimensions; increment_index(j))
+    {
+        Tile acc = load_tile(j, accumulation.data());
+        acc = apply_features<+1>(j, acc, active.begin(), active.ssize(),
+                                 &featureTransformer.trioWeights[j]);
+        store_tile(j, accumulation.data(), acc);
+    }
+}
+
 template<bool Forward>
 void update_accumulator_incremental(Color                     perspective,
                                     const FeatureTransformer& featureTransformer,
@@ -738,6 +789,10 @@ void update_accumulator_incremental(Color                     perspective,
     apply_combined(perspective, featureTransformer, computed, target_state, psqAdded, psqRemoved,
                    thrAdded, thrRemoved, psqWeights);
 
+    const auto& dirtyTrio = Forward ? target_state.dirtyTrio : computed.dirtyTrio;
+    if (dirtyTrio.count)
+        apply_trio_changes(perspective, featureTransformer, ksq, dirtyTrio, Forward, target_state);
+
     target_state.computed[perspective] = true;
 }
 
@@ -780,6 +835,14 @@ void update_accumulator_incremental_both(const FeatureTransformer& featureTransf
                    psq_removed[WHITE], thr_added[WHITE], thr_removed[WHITE], white_psq_weights);
     apply_combined(BLACK, featureTransformer, computed, target_state, psq_added[BLACK],
                    psq_removed[BLACK], thr_added[BLACK], thr_removed[BLACK], black_psq_weights);
+
+    if (target_state.dirtyTrio.count)
+    {
+        apply_trio_changes(WHITE, featureTransformer, white_ksq, target_state.dirtyTrio, true,
+                           target_state);
+        apply_trio_changes(BLACK, featureTransformer, black_ksq, target_state.dirtyTrio, true,
+                           target_state);
+    }
 
     target_state.computed[WHITE] = true;
     target_state.computed[BLACK] = true;
@@ -986,6 +1049,9 @@ void update_accumulator_refresh_cache(Color                     perspective,
 
         store_tile(j, accumulator.accumulation[perspective].data(), acc);
     }
+
+    if (pos.pieces(KNIGHT, BISHOP) && pos.pieces(PAWN))
+        apply_trio_active(perspective, featureTransformer, pos, accumulator);
 }
 
 }
@@ -1099,6 +1165,9 @@ bool AccumulatorStack::try_hybrid_update(Color                     perspective,
 
         store_tile(j, toAcc.data(), acc);
     }
+
+    if (target.dirtyTrio.count)
+        apply_trio_changes(perspective, featureTransformer, ksq, target.dirtyTrio, true, target);
 
     newEntry.pieces  = pieces;
     newEntry.pieceBB = pieceBB;

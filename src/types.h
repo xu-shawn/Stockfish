@@ -351,10 +351,17 @@ struct DirtyPawnPairs {
     Bitboard after[COLOR_NB];
 };
 
+// Trio feature rows a move removes and adds, as perspective-free descriptors (nnue/features/trio.cpp)
+struct DirtyTrio {
+    u32 rows[96];
+    int count;
+};
+
 struct Dirties {
     DirtyPiece     dirtyPiece;
     DirtyThreats   dirtyThreats;
     DirtyPawnPairs dirtyPawnPairs;
+    DirtyTrio      dirtyTrio;
 };
 
     #define ENABLE_INCR_OPERATORS_ON(T) \

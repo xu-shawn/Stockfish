@@ -29,6 +29,7 @@
 #include <string>
 
 #include "attacks.h"
+#include "nnue/features/trio.h"
 #include "bitboard.h"
 #include "misc.h"
 #include "types.h"
@@ -217,6 +218,12 @@ class Position {
     u16        stateIdx;
     StateInfo* st;
     StateInfo  stateInfos[MAX_HIST];
+    DirtyTrio* trioRows = nullptr;  // where do_move records the changed trio rows
+
+    void trio_event(Piece pc, bool put, Square s) const {
+        if (Eval::NNUE::Features::Trio::EventTypes & (1u << type_of(pc)))
+            Eval::NNUE::Features::Trio::piece_event(*this, pc, put, s, *trioRows);
+    }
 };
 
 std::ostream& operator<<(std::ostream& os, const Position& pos);
@@ -382,14 +389,20 @@ inline void Position::put_piece(Piece pc, Square s, DirtyThreats* const dts) {
     pieceCount[make_piece(color_of(pc), ALL_PIECES)]++;
 
     if (dts)
+    {
         update_piece_threats<true>(pc, s, dts);
+        trio_event(pc, true, s);
+    }
 }
 
 inline void Position::remove_piece(Square s, DirtyThreats* const dts) {
     Piece pc = board[s];
 
     if (dts)
+    {
         update_piece_threats<false>(pc, s, dts);
+        trio_event(pc, false, s);
+    }
 
     byTypeBB[ALL_PIECES] ^= s;
     byTypeBB[type_of(pc)] ^= s;
@@ -411,11 +424,14 @@ inline void Position::move_piece(Square from, Square to, DirtyThreats* const dts
         Piece    pc     = board[from];
         Bitboard fromTo = from | to;
 
+        trio_event(pc, false, from);
+
         byTypeBB[ALL_PIECES] ^= fromTo;
         byTypeBB[type_of(pc)] ^= fromTo;
         byColorBB[color_of(pc)] ^= fromTo;
 
         update_piece_threats_on_move(board, pc, from, to, dts);
+        trio_event(pc, true, to);
         return;
     }
 #endif
@@ -424,7 +440,10 @@ inline void Position::move_piece(Square from, Square to, DirtyThreats* const dts
     Bitboard fromTo = from | to;
 
     if (dts)
+    {
         update_piece_threats<false>(pc, from, dts, to);
+        trio_event(pc, false, from);
+    }
 
     byTypeBB[ALL_PIECES] ^= fromTo;
     byTypeBB[type_of(pc)] ^= fromTo;
@@ -433,7 +452,10 @@ inline void Position::move_piece(Square from, Square to, DirtyThreats* const dts
     board[to]   = pc;
 
     if (dts)
+    {
         update_piece_threats<true>(pc, to, dts, from);
+        trio_event(pc, true, to);
+    }
 }
 
 #ifdef USE_AVX512ICL
@@ -447,6 +469,8 @@ inline void Position::swap_piece(Square s, Piece pc, DirtyThreats* const dts) {
     {
         Piece old = board[s];
 
+        trio_event(old, false, s);
+
         byTypeBB[type_of(old)] ^= s;
         byColorBB[color_of(old)] ^= s;
         byTypeBB[type_of(pc)] ^= s;
@@ -458,11 +482,15 @@ inline void Position::swap_piece(Square s, Piece pc, DirtyThreats* const dts) {
         pieceCount[make_piece(color_of(pc), ALL_PIECES)]++;
 
         update_piece_threats_on_mutate(board, old, pc, s, dts);
+        trio_event(pc, true, s);
         return;
     }
 #endif
 
     Piece old = board[s];
+
+    if (dts)
+        trio_event(old, false, s);
 
     remove_piece(s);
 
@@ -472,7 +500,10 @@ inline void Position::swap_piece(Square s, Piece pc, DirtyThreats* const dts) {
     put_piece(pc, s);
 
     if (dts)
+    {
         update_piece_threats<true, false>(pc, s, dts);
+        trio_event(pc, true, s);
+    }
 }
 
 inline void Position::do_move(Move m) {
