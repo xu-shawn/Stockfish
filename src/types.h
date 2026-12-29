@@ -345,6 +345,12 @@ using DirtyThreatList = ValueList<DirtyThreat, 96>;
 
 struct DirtyThreats {
     DirtyThreatList list;
+    #ifdef USE_AVX512ICL
+
+    // Partners of the moved piece where it was and where it goes to, and of the captured piece, see
+    // nnue/features/trio.cpp. They are found together with the threats.
+    std::array<u16, 4> trio{};
+    #endif
 };
 
 struct DirtyPawnPairs {
@@ -352,11 +358,23 @@ struct DirtyPawnPairs {
     Bitboard after[COLOR_NB];
 };
 
+    #ifndef USE_AVX512ICL
+// The pieces before a move, for the trio features. The rooks aren't used, with them the four bitboards
+// are copied as one vector.
+struct DirtyTrio {
+    Bitboard types[4];  // pawns, knights, bishops, rooks
+    Bitboard white;
+};
+    #endif
+
 struct Dirties {
     Key            key;  // of the position after the move
     DirtyPiece     dirtyPiece;
     DirtyThreats   dirtyThreats;
     DirtyPawnPairs dirtyPawnPairs;
+    #ifndef USE_AVX512ICL
+    DirtyTrio dirtyTrio;
+    #endif
 };
 
     #define ENABLE_INCR_OPERATORS_ON(T) \
