@@ -589,9 +589,6 @@ void update_accumulator_incremental_both(const FeatureTransformer& featureTransf
     const auto* thrWeights = featureTransformer.threatAndPpWeights.data();
     RowLists    lists;
 
-    // RowLists::turn() works on the addresses
-    assert(reinterpret_cast<std::uintptr_t>(thrWeights) % (4 * RowLists::RowSize) == 0);
-
     ThreatFeatureSet::list_changed_rows(first, ksq[first], target_state.dirtyThreats, thrWeights,
                                         lists, false);
     PairFeatureSet::list_changed_rows(first, ksq[first], target_state.dirtyPawnPairs, thrWeights,
@@ -612,7 +609,7 @@ void update_accumulator_incremental_both(const FeatureTransformer& featureTransf
     // The same threats and pawn pairs as the other side sees them, and its own rows of the pieces
     lists.removed = removed;
     lists.added   = added;
-    lists.turn(OrientTBL[ksq[WHITE]] == OrientTBL[ksq[BLACK]]);
+    lists.turn(thrWeights, OrientTBL[ksq[WHITE]] == OrientTBL[ksq[BLACK]]);
     update(second);
 }
 

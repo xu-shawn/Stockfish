@@ -145,7 +145,7 @@ struct RowLists {
     // 80 + 8 * (16 - P) + 2 * P + P * (P - 1) / 2, for P <= 16 pawns.
     // An update has at most 96 threats and 120 pairs. The rest is for the trio features.
     static constexpr int   MaxRows = 32 + 352;
-    static constexpr usize RowSize = 1024;
+    static constexpr usize RowSize = 1280;
 
     const i8** removed = rows + MaxRows;  // the row listed last
     const i8** added   = rows + MaxRows;  // behind the row listed last
@@ -188,11 +188,12 @@ struct RowLists {
 
     // Changes the rows of threats and pawn pairs over to those of the other perspective: another
     // one of the same block of four, see FullThreats
-    void turn(bool sameHalf) {
-        const std::uintptr_t change = (sameHalf ? 1 : 3) * RowSize;
+    void turn(const i8* weights, bool sameHalf) {
+        const std::uintptr_t base   = reinterpret_cast<std::uintptr_t>(weights);
+        const usize          change = sameHalf ? 1 : 3;
 
         for (const i8** r = removed; r < added; ++r)
-            *r = reinterpret_cast<const i8*>(reinterpret_cast<std::uintptr_t>(*r) ^ change);
+            *r = row(weights, ((reinterpret_cast<std::uintptr_t>(*r) - base) / RowSize) ^ change);
     }
 };
 

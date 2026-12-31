@@ -44,7 +44,7 @@ using TrioFeatureSet   = Features::Trio;
 using PSQFeatureSet    = Features::K32H3;
 
 // Number of input feature dimensions after conversion
-constexpr IndexType L1 = 1024;
+constexpr IndexType L1 = 1280;
 constexpr int       L2 = 32;
 constexpr int       L3 = 32;
 
