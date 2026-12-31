@@ -970,7 +970,10 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
         st->repWindow = 0;
     }
     else
+    {
         dp.remove_sq = SQ_NONE;
+        dp.remove_pc = NO_PIECE;
+    }
 
     // Update hash key
     k ^= Zobrist::psq[pc][from] ^ Zobrist::psq[pc][to];

@@ -363,7 +363,7 @@ struct DirtyPawnPairs {
 // are copied as one vector.
 struct DirtyTrio {
     Bitboard types[4];  // pawns, knights, bishops, rooks
-    Bitboard white;
+    Bitboard ours;      // of the side that moves
 };
     #endif
 

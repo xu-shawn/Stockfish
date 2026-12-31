@@ -65,10 +65,15 @@ Square partner_square(Piece pc, Square s, int lane) {
 }
 
 #ifndef USE_AVX512ICL
-// Squares where a piece finds its partners: a knight's pawns, a pawn's knights and bishops, and a
-// bishop's pawns
-struct alignas(32) Partners {
-    Bitboard knightPawns, pawnKnights, pawnBishops, bishopPawns;
+// All about a piece on a square, in one cache line
+struct alignas(CacheLineSize) PieceSquare {
+    // Where its partners are, in the order of DirtyTrio::types: the pawns of a knight or bishop, and
+    // the knights and bishops of a pawn
+    Bitboard pawns, knights, bishops, none;
+
+    // Rows of a knight or pawn with its pawns or knights, in the order of their squares, or of a
+    // bishop by the pattern of enemy pawns ahead (see triangle_pattern)
+    u16 rows[16];
 };
 #endif
 
@@ -79,16 +84,15 @@ struct alignas(CacheLineSize) Tables {
 
     // The piece a piece is looking for, by lane
     alignas(16) u8 wanted[PIECE_NB][16]{};
-#else
-    Partners partners[PIECE_NB * SQUARE_NB]{};
-#endif
 
-    // Rows of a knight with enemy pawns, or a pawn with enemy knights: with AVX-512 by lane,
-    // otherwise in the order of the partners' squares
+    // Rows of a knight with enemy pawns, or a pawn with enemy knights, by lane
     alignas(CacheLineSize) u16 pairRows[PIECE_NB * SQUARE_NB][16]{};
 
-    // Rows of a bishop, by the pattern of enemy pawns ahead (see triangle_pattern)
+    // Rows of a bishop, by the pattern of enemy pawns ahead
     u16 triangleRows[COLOR_NB][SQUARE_NB][16]{};
+#else
+    PieceSquare pieces[PIECE_NB * SQUARE_NB]{};
+#endif
 
     std::array<IndexType, Trio::Dimensions> memoryRow;
 
@@ -100,12 +104,12 @@ struct alignas(CacheLineSize) Tables {
 unsigned triangle_pattern([[maybe_unused]] Color  c,
                           [[maybe_unused]] Square s,
                           Bitboard                enemyPawns,
-                          const Partners&         zone) {
+                          Bitboard                zone) {
     #if defined(USE_PEXT)
-    return unsigned(pext(enemyPawns, zone.bishopPawns));
+    return unsigned(pext(enemyPawns, zone));
     #else
     // Bit 0 is one ahead, bits 1 to 3 are two ahead, by file
-    Bitboard b = enemyPawns & zone.bishopPawns;
+    Bitboard b = enemyPawns & zone;
     if (c == BLACK)
     {
         s = flip_rank(s);
@@ -183,22 +187,22 @@ Tables::Tables() {
                           [&](int lane, Square partner) { to[lane] = partner; });
             }
 #else
-            Partners &ofPawn   = partners[piece_square(pawn, s)],
-                     &ofKnight = partners[piece_square(knight, s)],
-                     &ofBishop = partners[piece_square(bishop, s)];
+            PieceSquare &ofPawn   = pieces[piece_square(pawn, s)],
+                        &ofKnight = pieces[piece_square(knight, s)],
+                        &ofBishop = pieces[piece_square(bishop, s)];
 
             each_lane(knight, 0, PairLanes, [&](int, Square to) {
-                ofKnight.knightPawns |= on_pawn_rank(to) ? square_bb(to) : 0;
+                ofKnight.pawns |= on_pawn_rank(to) ? square_bb(to) : 0;
             });
             each_lane(bishop, PairLanes, End, [&](int, Square to) {
-                ofBishop.bishopPawns |= on_pawn_rank(to) ? square_bb(to) : 0;
+                ofBishop.pawns |= on_pawn_rank(to) ? square_bb(to) : 0;
             });
             if (on_pawn_rank(s))
             {
                 each_lane(pawn, 0, PairLanes,
-                          [&](int, Square to) { ofPawn.pawnKnights |= square_bb(to); });
+                          [&](int, Square to) { ofPawn.knights |= square_bb(to); });
                 each_lane(pawn, PairLanes, End,
-                          [&](int, Square to) { ofPawn.pawnBishops |= square_bb(to); });
+                          [&](int, Square to) { ofPawn.bishops |= square_bb(to); });
             }
 #endif
 
@@ -212,19 +216,22 @@ Tables::Tables() {
 #endif
             };
 #ifdef USE_AVX512ICL
-            const Bitboard knightZone = 0, pawnZone = 0;
+            const Bitboard    knightZone = 0, pawnZone = 0;
+            u16 *const        knightRows = pairRows[piece_square(knight, s)],
+                       *const pawnRows   = pairRows[piece_square(pawn, s)],
+                       *const bishopRows = triangleRows[c][s];
 #else
-            const Bitboard knightZone = ofKnight.knightPawns, pawnZone = ofPawn.pawnKnights;
+            const Bitboard knightZone = ofKnight.pawns, pawnZone = ofPawn.knights;
+            u16 *const knightRows = ofKnight.rows, *const pawnRows = ofPawn.rows,
+                       *const bishopRows = ofBishop.rows;
 #endif
             each_lane(knight, 0, PairLanes, [&](int lane, Square to) {
                 if (on_pawn_rank(to))
-                    pairRows[piece_square(knight, s)][place_of(lane, knightZone, to)] =
-                      pair_row(c, s, to, lane == 0);
+                    knightRows[place_of(lane, knightZone, to)] = pair_row(c, s, to, lane == 0);
             });
             each_lane(pawn, 0, PairLanes, [&](int lane, Square to) {
                 if (on_pawn_rank(s))
-                    pairRows[piece_square(pawn, s)][place_of(lane, pawnZone, to)] =
-                      pair_row(~c, to, s, lane == 0);
+                    pawnRows[place_of(lane, pawnZone, to)] = pair_row(~c, to, s, lane == 0);
             });
 
             // Patterns with pawns on each subset of the squares ahead: one ahead, then two ahead by
@@ -243,10 +250,9 @@ Tables::Tables() {
 #ifdef USE_AVX512ICL
                 const unsigned pattern = sub;
 #else
-                const unsigned pattern =
-                  triangle_pattern(c, s, pawns, partners[piece_square(bishop, s)]);
+                const unsigned pattern = triangle_pattern(c, s, pawns, ofBishop.pawns);
 #endif
-                triangleRows[c][s][pattern] = place([&](unsigned v) {
+                bishopRows[pattern] = place([&](unsigned v) {
                     const unsigned low = sub >> 1 & 1, mid = sub >> 2 & 1, high = sub >> 3;
                     const unsigned mirror = v >> 1;
                     const unsigned pat    = (sub & 1) | mid << 1 | (mirror ? high : low) << 2
@@ -348,7 +354,7 @@ sf_never_inline void write_changes(const Dirties& d, u16*& removed, u16*& added)
     }
 }
 
-sf_always_inline bool any_change(const Dirties& d) {
+sf_always_inline bool any_row(const Dirties& d) {
     u64 any;
     static_assert(sizeof(d.dirtyThreats.trio) == sizeof(any));
     std::memcpy(&any, d.dirtyThreats.trio.data(), sizeof(any));
@@ -375,101 +381,99 @@ u16* write_active(const Position& pos, u16* out) {
 
 #else
 
-// Rows of a knight or pawn with some of the partners in its zone
-sf_always_inline u16* write_pairs(unsigned pcSq, Bitboard zone, Bitboard partners, u16* out) {
-    const u16* rows = T.pairRows[pcSq];
-    for (Bitboard b = partners; b; b &= b - 1)
-        *out++ = rows[popcount(zone & ((b & -b) - 1))];
+// Index of a piece in the table. All pieces without partners share the first entry, which is empty.
+sf_always_inline unsigned table_index(Piece pc, Square s) {
+    return piece_square(pc, s) & ((unsigned(pc) >> 2 & 1) - 1);
+}
+
+// Writes the rows of a piece with its enemies as White sees them without mirroring, plus a tag, and
+// returns the end
+sf_always_inline u16*
+write_rows(unsigned index, Bitboard pawns, Bitboard knights, unsigned tag, u16* out) {
+    const PieceSquare& piece = T.pieces[index];
+    const Piece        pc    = Piece(index / SQUARE_NB);
+
+    if (type_of(pc) == BISHOP)
+    {
+        const unsigned pattern =
+          triangle_pattern(color_of(pc), Square(index % SQUARE_NB), pawns, piece.pawns);
+        *out = u16(piece.rows[pattern] | tag);
+        return out + (pattern != 0);
+    }
+
+    const Bitboard zone = piece.pawns | piece.knights;
+    for (Bitboard b = (piece.pawns & pawns) | (piece.knights & knights); b; b &= b - 1)
+        *out++ = u16(piece.rows[popcount(zone & ((b & -b) - 1))] | tag);
     return out;
 }
 
-sf_always_inline u16*
-write_triangle(Color c, Square s, Bitboard enemyPawns, const Partners& zone, u16* out) {
-    const unsigned pattern = triangle_pattern(c, s, enemyPawns, zone);
-    *out                   = T.triangleRows[c][s][pattern];
-    return out + (pattern != 0);
-}
+struct Moved {
+    // Table indices. If nothing is captured, that of a white pawn on a1: it has no partners
+    unsigned from, put, cap;
 
-// Rows of one piece with its enemies. A piece other than a pawn, knight or bishop has empty zones.
-sf_always_inline u16*
-write_piece(unsigned pcSq, const Partners& zone, Bitboard pawns, Bitboard knights, u16* out) {
-    out = write_pairs(pcSq, zone.knightPawns | zone.pawnKnights,
-                      (zone.knightPawns & pawns) | (zone.pawnKnights & knights), out);
-    return write_triangle(color_of(Piece(pcSq / SQUARE_NB)), Square(pcSq % SQUARE_NB), pawns, zone,
-                          out);
-}
-
-// Most moves don't change any row, which is known after any(). write() finds the changed rows.
-struct Finder {
-    const Dirties&  d;
-    const unsigned  from, put, cap;
-    const Bitboard  ours;
-    const Partners &zFrom, &zPut, &zCap;
-
-    static unsigned put_piece_square(const DirtyPiece& dp) {
-        return dp.add_sq != SQ_NONE ? piece_square(dp.add_pc, dp.add_sq)
-                                    : piece_square(dp.pc, dp.to);
-    }
-
-    sf_always_inline explicit Finder(const Dirties& dirties) :
-        d(dirties),
-        from(piece_square(d.dirtyPiece.pc, d.dirtyPiece.from)),
-        put(put_piece_square(d.dirtyPiece)),
-        // 0, a square of NO_PIECE, if nothing is captured
-        cap(piece_square(d.dirtyPiece.remove_pc, d.dirtyPiece.remove_sq)
-            & (unsigned(d.dirtyPiece.remove_sq) / SQUARE_NB - 1)),
-        ours(d.dirtyTrio.white ^ -Bitboard(color_of(d.dirtyPiece.pc))),
-        zFrom(T.partners[from]),
-        zPut(T.partners[put]),
-        zCap(T.partners[cap]) {}
-
-    sf_always_inline bool any() const {
-        const auto&    types   = d.dirtyTrio.types;
-        const Bitboard moved[] = {
-          zFrom.knightPawns | zPut.knightPawns | zFrom.bishopPawns | zPut.bishopPawns,
-          zFrom.pawnKnights | zPut.pawnKnights, zFrom.pawnBishops | zPut.pawnBishops};
-        return (types[0] & ((moved[0] & ~ours) | ((zCap.knightPawns | zCap.bishopPawns) & ours)))
-             | (types[1] & ((moved[1] & ~ours) | (zCap.pawnKnights & ours)))
-             | (types[2] & ((moved[2] & ~ours) | (zCap.pawnBishops & ours)));
-    }
-
-    sf_always_inline void write(u16*& removed, u16*& added) const {
-        const auto&    types  = d.dirtyTrio.types;
-        const auto&    after  = d.dirtyPawnPairs.after;
-        const Color    us     = color_of(d.dirtyPiece.pc);
-        const Bitboard fromBB = square_bb(d.dirtyPiece.from);
-        const Bitboard capBB  = Bitboard(cap != 0) << (cap % SQUARE_NB);
-
-        // The row of the moved piece with the captured one is removed with the moved piece
-        removed = write_piece(from, zFrom, types[0] & ~ours, types[1] & ~ours, removed);
-        added = write_piece(put, zPut, types[0] & ~ours & ~capBB, types[1] & ~ours & ~capBB, added);
-
-        // Bishops with a changed pawn ahead
-        auto bishops = [&](Color c, Bitboard b, Bitboard before) {
-            for (; b; b &= b - 1)
-            {
-                const Square s    = lsb(b);
-                const auto&  zone = T.partners[piece_square(make_piece(c, BISHOP), s)];
-                removed           = write_triangle(c, s, before, zone, removed);
-                added             = write_triangle(c, s, after[~c], zone, added);
-            }
-        };
-        bishops(~us, (zFrom.pawnBishops | zPut.pawnBishops) & types[2] & ~ours & ~capBB,
-                types[0] & ours);
-
-        if (cap)
-        {
-            removed =
-              write_piece(cap, zCap, types[0] & ours & ~fromBB, types[1] & ours & ~fromBB, removed);
-            bishops(us, zCap.pawnBishops & types[2] & ours & ~fromBB, types[0] & ~ours);
-        }
-    }
+    sf_always_inline explicit Moved(const DirtyPiece& dp) :
+        from(table_index(dp.pc, dp.from)),
+        put(dp.add_sq == SQ_NONE ? table_index(dp.pc, dp.to) : table_index(dp.add_pc, dp.add_sq)),
+        cap(table_index(dp.remove_pc, dp.remove_sq)) {}
 };
 
-sf_always_inline bool any_change(const Dirties& d) { return Finder(d).any(); }
+// Most moves don't change any row
+sf_always_inline bool any_row(const Dirties& d) {
+    const Moved        m(d.dirtyPiece);
+    const PieceSquare &from = T.pieces[m.from], &put = T.pieces[m.put], &cap = T.pieces[m.cap];
+    #ifdef USE_AVX2
+    const auto load = [](const PieceSquare& p) { return _mm256_load_si256((const __m256i*) &p); };
 
-sf_never_inline void write_changes(const Dirties& d, u16*& removed, u16*& added) {
-    Finder(d).write(removed, added);
+    const __m256i moved = _mm256_or_si256(load(from), load(put));
+    const __m256i ours  = _mm256_set1_epi64x(i64(d.dirtyTrio.ours));
+    // Our partners of the captured piece, and their partners of the moved one
+    const __m256i zones =
+      _mm256_xor_si256(_mm256_and_si256(_mm256_xor_si256(moved, load(cap)), ours), moved);
+    return !_mm256_testz_si256(zones, _mm256_loadu_si256((const __m256i*) d.dirtyTrio.types));
+    #else
+    const auto in_zones = [&](int i, Bitboard moved, Bitboard captured) {
+        return d.dirtyTrio.types[i] & (((moved ^ captured) & d.dirtyTrio.ours) ^ moved);
+    };
+    return in_zones(0, from.pawns | put.pawns, cap.pawns)
+         | in_zones(1, from.knights | put.knights, cap.knights)
+         | in_zones(2, from.bishops | put.bishops, cap.bishops);
+    #endif
+}
+
+// Set for the rows to add, not for those to remove
+constexpr unsigned AddTag = 1 << 15;
+static_assert(Trio::RowCount <= AddTag);
+
+sf_always_inline u16* write_changes(const Dirties& d, u16* out) {
+    const DirtyPiece& dp = d.dirtyPiece;
+    const Moved       m(dp);
+    const auto&       types    = d.dirtyTrio.types;
+    const bool        captured = dp.remove_sq != SQ_NONE;
+    const Bitboard    ours     = d.dirtyTrio.ours;
+    const Color       us       = color_of(dp.pc);
+
+    // The row of the moved piece with the captured one is removed with the moved piece
+    const unsigned index[]   = {m.from, m.put, m.cap};
+    const Bitboard enemies[] = {~ours, ~ours & ~(captured ? square_bb(dp.remove_sq) : 0),
+                                ours & ~square_bb(dp.from)};
+
+    for (int i = 0; i < 2 + captured; ++i)
+        out = write_rows(index[i], types[0] & enemies[i], types[1] & enemies[i],
+                         i == 1 ? AddTag : 0, out);
+
+    // Bishops with a changed pawn ahead
+    Bitboard watching[] = {(T.pieces[m.from].bishops | T.pieces[m.put].bishops) & enemies[1]
+                             & types[2],
+                           T.pieces[m.cap].bishops & enemies[2] & types[2]};
+
+    for (Color c : {~us, us})
+        for (Bitboard b = watching[c == us]; b; b &= b - 1)
+        {
+            const unsigned bishop = piece_square(make_piece(c, BISHOP), lsb(b));
+            out                   = write_rows(bishop, d.dirtyPawnPairs.before[~c], 0, 0, out);
+            out                   = write_rows(bishop, d.dirtyPawnPairs.after[~c], 0, AddTag, out);
+        }
+    return out;
 }
 
 u16* write_active(const Position& pos, u16* out) {
@@ -478,9 +482,9 @@ u16* write_active(const Position& pos, u16* out) {
         const Square   s     = pop_lsb(b);
         const Piece    pc    = pos.piece_on(s);
         const Bitboard pawns = pos.pieces(~color_of(pc), PAWN);
-        const auto&    zone  = T.partners[piece_square(pc, s)];
-        if ((zone.knightPawns | zone.bishopPawns) & pawns)
-            out = write_piece(piece_square(pc, s), zone, pawns, 0, out);
+        const unsigned index = piece_square(pc, s);
+        if (T.pieces[index].pawns & pawns)
+            out = write_rows(index, pawns, 0, 0, out);
     }
     return out;
 }
@@ -503,6 +507,8 @@ u32 Trio::partners(__m512i board, Piece pc, Square from, Square to) {
 }
 u16 Trio::partners(__m512i board, Piece pc, Square s) { return u16(partner_lanes(board, pc, s)); }
 #endif
+
+bool Trio::any_change(const DiffType& diff) { return any_row(diff); }
 
 std::vector<u16> Trio::features_of_rows() {
     std::vector<u16> features(RowCount);
@@ -530,18 +536,25 @@ void Trio::list_changed_rows(Color                   perspective,
                              const ThreatWeightType* weights,
                              RowLists&               lists,
                              bool                    takeBack) {
-    if (!any_change(diff))
-        return;
+    const unsigned v = variant(perspective, ksq);
 
+#ifndef USE_AVX512ICL
+    u16        rows[2 * MaxRowsFound];
+    const u16* end = write_changes(diff, rows);
+
+    for (const u16* row = rows; row != end; ++row)
+        lists.push(RowLists::fetched_row(weights, IndexBase + ((*row & ~AddTag) ^ v)),
+                   bool(*row & AddTag) != takeBack);
+#else
     u16  removed[MaxRowsFound], added[MaxRowsFound];
     u16 *removedEnd = removed, *addedEnd = added;
     write_changes(diff, removedEnd, addedEnd);
 
-    const unsigned v = variant(perspective, ksq);
     for (const u16* row = removed; row != removedEnd; ++row)
         lists.push(RowLists::fetched_row(weights, IndexBase + (*row ^ v)), takeBack);
     for (const u16* row = added; row != addedEnd; ++row)
         lists.push(RowLists::fetched_row(weights, IndexBase + (*row ^ v)), !takeBack);
+#endif
 }
 
 }  // namespace Stockfish::Eval::NNUE::Features

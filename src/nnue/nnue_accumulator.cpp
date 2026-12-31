@@ -85,7 +85,7 @@ Dirties& AccumulatorStack::push(const Position& pos) noexcept {
     new (&st.dirtyPawnPairs) DirtyPawnPairs;
 #ifndef USE_AVX512ICL
     st.dirtyTrio = {{pos.pieces(PAWN), pos.pieces(KNIGHT), pos.pieces(BISHOP), pos.pieces(ROOK)},
-                    pos.pieces(WHITE)};
+                    pos.pieces(pos.side_to_move())};
 #endif
     size++;
     return st;
@@ -465,6 +465,7 @@ sf_always_inline void update_tile(IndexType        j,
                                   const i8* const* rows,
                                   const i32*       signs,
                                   int              count,
+                                  const i8*        single,
                                   vec_t            offset) {
     Tile acc = load_tile(j, from);
     UNROLLED_FOR (IndexType k = 0; k < Tiling::NumRegs; ++k)
@@ -485,6 +486,20 @@ sf_always_inline void update_tile(IndexType        j,
         acc = apply_row_pair(acc, rows[i] + tile, rows[i + 1] + tile, vec_broadcast_32(signs[i]));
     }
 
+    if (single)
+    {
+        const vec_t zero = vec_zero();
+        if constexpr (PrefetchNext)
+            for (IndexType k = 0; k < Tiling::TileHeight; k += CacheLineSize)
+                prefetch(single + j + Tiling::TileHeight + k);
+        UNROLLED_FOR (IndexType k = 0; k < Tiling::NumRegs; k += 2)
+        {
+            vec_t w    = vec_load(reinterpret_cast<const vec_t*>(single + j) + k / 2);
+            acc[k]     = vec_add_16(acc[k], vec_unpacklo_8(w, zero));
+            acc[k + 1] = vec_add_16(acc[k + 1], vec_unpackhi_8(w, zero));
+        }
+    }
+
     store_tile(j, to, acc);
 }
 
@@ -500,14 +515,20 @@ sf_never_inline void update_accumulator(const i16* from, i16* to, RowLists& list
     int        count   = int(lists.added - rows);
 
 #if defined(USE_PAIRED_WIDENING_ADD)
-    // Used if the number of rows is odd
-    rows[count] = ZeroRow.data();
-    count += count & 1;
-
     const i32* signs = &RowSigns[MaxRows - removed];
 
+    // If the number of rows is odd, the last one is added alone
+    const i8* single = nullptr;
+    if (count & 1)
+    {
+        if (count > removed)
+            single = rows[--count];
+        else
+            rows[count++] = ZeroRow.data();
+    }
+
     // Takes back what the offsets of 128 of all rows add up to
-    const vec_t offset = vec_set_16(i16(128 * (2 * removed - count)));
+    const vec_t offset = vec_set_16(i16(128 * (2 * removed - count - (single != nullptr))));
 
     // Behind the last tile lies another row, and lines of it in the cache would only be in the way.
     // Rows of only two tiles (AVX-512) get no lead time from prefetches and are faster without.
@@ -515,10 +536,10 @@ sf_never_inline void update_accumulator(const i16* from, i16* to, RowLists& list
     #if defined(USE_AVX2)
     if constexpr (Dimensions / Tiling::TileHeight > 2)
         for (; j < Dimensions - Tiling::TileHeight; increment_index(j))
-            update_tile<true>(j, from, to, rows, signs, count, offset);
+            update_tile<true>(j, from, to, rows, signs, count, single, offset);
     #endif
     for (; j < Dimensions; increment_index(j))
-        update_tile<false>(j, from, to, rows, signs, count, offset);
+        update_tile<false>(j, from, to, rows, signs, count, single, offset);
 #else
     for (IndexType j = 0; j < Dimensions; increment_index(j))
     {
@@ -555,6 +576,9 @@ void update_accumulator_incremental(Color                     perspective,
     const auto*    psqWeights = featureTransformer.psq_weights(psqBlock);
     const auto*    thrWeights = featureTransformer.threatAndPpWeights.data();
 
+    // First, as this reads tables that are rarely in the L1 cache
+    const bool trio = TrioFeatureSet::any_change(dirties);
+
     RowLists lists;
     PSQFeatureSet::list_changed_rows(perspective, ksq, dirties.dirtyPiece, psqWeights, lists,
                                      !Forward);
@@ -562,7 +586,8 @@ void update_accumulator_incremental(Color                     perspective,
                                         !Forward);
     PairFeatureSet::list_changed_rows(perspective, ksq, dirties.dirtyPawnPairs, thrWeights, lists,
                                       !Forward);
-    TrioFeatureSet::list_changed_rows(perspective, ksq, dirties, thrWeights, lists, !Forward);
+    if (trio)
+        TrioFeatureSet::list_changed_rows(perspective, ksq, dirties, thrWeights, lists, !Forward);
 
     update_accumulator(computed.accumulation[perspective].data(),
                        target_state.accumulation[perspective].data(), lists);
@@ -587,7 +612,10 @@ void update_accumulator_incremental_both(const FeatureTransformer& featureTransf
     const Color second = ~first;
 
     const auto* thrWeights = featureTransformer.threatAndPpWeights.data();
-    RowLists    lists;
+    // First, as this reads tables that are rarely in the L1 cache
+    const bool trio = TrioFeatureSet::any_change(target_state);
+
+    RowLists lists;
 
     // RowLists::turn() works on the addresses
     assert(reinterpret_cast<std::uintptr_t>(thrWeights) % (4 * RowLists::RowSize) == 0);
@@ -596,7 +624,9 @@ void update_accumulator_incremental_both(const FeatureTransformer& featureTransf
                                         lists, false);
     PairFeatureSet::list_changed_rows(first, ksq[first], target_state.dirtyPawnPairs, thrWeights,
                                       lists, false);
-    TrioFeatureSet::list_changed_rows(first, ksq[first], target_state, thrWeights, lists, false);
+    if (trio)
+        TrioFeatureSet::list_changed_rows(first, ksq[first], target_state, thrWeights, lists,
+                                          false);
 
     const auto removed = lists.removed, added = lists.added;
     const auto update = [&](Color c) {
@@ -881,12 +911,16 @@ bool AccumulatorStack::try_hybrid_update(Color                     perspective,
     const auto* thrWeights = featureTransformer.threatAndPpWeights.data();
     auto&       toAcc      = target.accumulation[perspective];
 
+    // First, as this reads tables that are rarely in the L1 cache
+    const bool trio = TrioFeatureSet::any_change(target);
+
     RowLists lists;
     ThreatFeatureSet::list_changed_rows(perspective, ksq, target.dirtyThreats, thrWeights, lists,
                                         false);
     PairFeatureSet::list_changed_rows(perspective, ksq, target.dirtyPawnPairs, thrWeights, lists,
                                       false);
-    TrioFeatureSet::list_changed_rows(perspective, ksq, target, thrWeights, lists, false);
+    if (trio)
+        TrioFeatureSet::list_changed_rows(perspective, ksq, target, thrWeights, lists, false);
     update_accumulator(accumulators[idx - 1].accumulation[perspective].data(), toAcc.data(), lists);
 
     // But it has a whole bunch of psq weights for the wrong king bucket or block, which we need to

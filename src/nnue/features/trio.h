@@ -75,6 +75,9 @@ class Trio {
                                  const ThreatWeightType* weights,
                                  RowLists&               lists);
 
+    // Whether a move changes any row. If not, there is nothing to list
+    static bool any_change(const DiffType& diff);
+
     static void list_changed_rows(Color                   perspective,
                                   Square                  ksq,
                                   const DiffType&         diff,
