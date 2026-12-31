@@ -447,11 +447,10 @@ class FeatureTransformer {
 
     // Rows of threats and pawn pairs are concatenated into one array to allow for a single index
     // to address either. The first row of a pawn pair is at index ThreatFeatureSet::Dimensions.
-    // Blocks of four rows are aligned for RowLists::turn().
     static_assert(PairFeatureSet::IndexBase == ThreatFeatureSet::Dimensions);
     static_assert(ThreatFeatureSet::Dimensions % 4 == 0);
 
-    alignas(4 * HalfDimensions) ThreatAndPpWeightArray threatAndPpWeights;
+    alignas(CacheLineSize) ThreatAndPpWeightArray threatAndPpWeights;
 };
 
 }  // namespace Stockfish::Eval::NNUE
